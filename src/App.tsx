@@ -280,7 +280,17 @@ export default function App() {
             Readings are fetched from Open-Meteo and sealed by the Primus zkTLS attestor on this
             server.
           </span>
-          <span>{data ? `Cached ${new Date(data.cachedAt).toLocaleTimeString()}` : ""}</span>
+          <span>
+            Developer: <strong>Hasinur</strong> · X:{" "}
+            <a href="https://x.com/hasinur1995" target="_blank" rel="noreferrer noopener">
+              @hasinur1995
+            </a>{" "}
+            · GitHub:{" "}
+            <a href="https://github.com/hrk1415" target="_blank" rel="noreferrer noopener">
+              github.com/hrk1415
+            </a>
+            {data ? ` · Cached ${new Date(data.cachedAt).toLocaleTimeString()}` : ""}
+          </span>
         </footer>
       </main>
     </div>
