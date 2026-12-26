@@ -181,11 +181,8 @@ export function createPrimusApiHandler(options: PrimusApiHandlerOptions = {}): P
   const ttlMs = options.ttlMs ?? CACHE_TTL_MS;
   const cache = new Map<string, { expiresAt: number; payload: SkyPayload }>();
 
-  async function buildSky(city: City, fresh: boolean): Promise<SkyPayload> {
-    const cached = cache.get(city.id);
-    if (!fresh && cached && cached.expiresAt > now()) return cached.payload;
-
-    const outcome: AttestOutcome = await primus.attest({
+  async function attestOpenMeteo(city: City): Promise<AttestOutcome> {
+    return primus.attest({
       request: { url: forecastUrl(city), method: "GET", headers: { accept: "application/json" } },
       resolves: [
         { keyName: "temperature", parseType: "json", parsePath: "$.current.temperature_2m" },
@@ -201,6 +198,49 @@ export function createPrimusApiHandler(options: PrimusApiHandlerOptions = {}): P
       recipient: "0x00000000000000000000000000000000000000aa",
       additionParams: { app: "skyline", purpose: "current-weather", city: city.id },
     });
+  }
+
+  async function attestMetNo(city: City): Promise<AttestOutcome> {
+    const metUrl = `https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=${city.lat}&lon=${city.lon}`;
+    return primus.attest({
+      request: {
+        url: metUrl,
+        method: "GET",
+        headers: {
+          accept: "application/json",
+          "user-agent": "SkylinePrimusDemo/1.0 (https://github.com/hrk1415/skyline)",
+        },
+      },
+      resolves: [
+        { keyName: "temperature", parseType: "json", parsePath: "$.properties.timeseries[0].data.instant.details.air_temperature" },
+        { keyName: "humidity", parseType: "json", parsePath: "$.properties.timeseries[0].data.instant.details.relative_humidity" },
+        { keyName: "windMs", parseType: "json", parsePath: "$.properties.timeseries[0].data.instant.details.wind_speed" },
+        { keyName: "clouds", parseType: "json", parsePath: "$.properties.timeseries[0].data.instant.details.cloud_area_fraction" },
+        { keyName: "observedAt", parseType: "json", parsePath: "$.properties.timeseries[0].time" },
+      ],
+      conditions: [[{ field: "temperature", op: "!=", value: "" }]],
+      recipient: "0x00000000000000000000000000000000000000aa",
+      additionParams: { app: "skyline", purpose: "current-weather-metno", city: city.id },
+    });
+  }
+
+  async function buildSky(city: City, fresh: boolean): Promise<SkyPayload> {
+    const cached = cache.get(city.id);
+    if (!fresh && cached && cached.expiresAt > now()) return cached.payload;
+
+    let outcome: AttestOutcome;
+    let usedMetNo = false;
+    try {
+      outcome = await attestOpenMeteo(city);
+    } catch (error) {
+      if (cached) return cached.payload;
+      if (!options.forecastUrl) {
+        usedMetNo = true;
+        outcome = await attestMetNo(city);
+      } else {
+        throw error;
+      }
+    }
 
     const parsed = (() => {
       try {
@@ -210,13 +250,19 @@ export function createPrimusApiHandler(options: PrimusApiHandlerOptions = {}): P
       }
     })();
 
+    const tempC = Number(parsed.temperature ?? 0);
+    const windKph = usedMetNo
+      ? Math.round(Number(parsed.windMs ?? 0) * 3.6 * 10) / 10
+      : Number(parsed.wind ?? 0);
+    const clouds = Number(parsed.clouds ?? 50);
+    const metNoCode = clouds < 20 ? 0 : clouds < 60 ? 2 : 3;
     const reading: WeatherReading = {
-      temperatureC: Number(parsed.temperature ?? 0),
-      apparentC: Number(parsed.apparent ?? 0),
+      temperatureC: tempC,
+      apparentC: parsed.apparent !== undefined ? Number(parsed.apparent) : tempC,
       humidity: Number(parsed.humidity ?? 0),
-      windKph: Number(parsed.wind ?? 0),
-      weatherCode: Number(parsed.weatherCode ?? 3),
-      isDay: Number(parsed.isDay ?? 1) === 1,
+      windKph,
+      weatherCode: usedMetNo ? metNoCode : Number(parsed.weatherCode ?? 3),
+      isDay: parsed.isDay !== undefined ? Number(parsed.isDay) === 1 : true,
       observedAt: String(parsed.observedAt ?? ""),
     };
 
